@@ -1,0 +1,70 @@
+---
+- name: Get free space on all disks using parted
+  ansible.builtin.command: >
+    parted -ms {{ item }} unit GiB print free
+  loop: "{{ extend_images_lv_disks }}"
+  register: parted_outputs
+  changed_when: false
+
+- name: Build list of all free regions across all disks
+  ansible.builtin.set_fact:
+    all_free_regions: >-
+      {{
+        parted_outputs.results
+        | zip(extend_images_lv_disks)
+        | map('extract_free_regions')
+        | flatten
+      }}
+
+- name: DEBUG show all free regions
+  debug:
+    var: all_free_regions
+
+- name: Fail if no free space found
+  ansible.builtin.fail:
+    msg: "No suitable unpartitioned free space found on any disk."
+  when: all_free_regions | length == 0
+
+- name: Select largest free region
+  ansible.builtin.set_fact:
+    largest_region: "{{ all_free_regions | sort(attribute='size', reverse=True) | first }}"
+
+- name: DEBUG show selected largest region
+  debug:
+    var: largest_region
+
+- name: Create new partition in largest free space
+  ansible.builtin.command: >
+    parted -s {{ largest_region.disk }} mkpart primary {{ largest_region.start }}GiB {{ (largest_region.end - 0.01) | float | round(2) }}GiB
+  register: create_partition
+  when: largest_region is defined
+
+- name: Wait for kernel to recognize new partition
+  ansible.builtin.command: partprobe
+  when: create_partition is changed
+
+- name: Get new partition name
+  ansible.builtin.shell: |
+    lsblk -pnr -o NAME,TYPE {{ largest_region.disk }} | grep part | tail -n1 | cut -d' ' -f1
+  register: new_partition
+  changed_when: false
+
+- name: DEBUG show new partition name
+  debug:
+    var: new_partition.stdout
+
+- name: Create physical volume
+  ansible.builtin.command: pvcreate {{ new_partition.stdout }}
+  when: new_partition.stdout is defined and new_partition.stdout != ""
+
+- name: Extend volume group
+  ansible.builtin.command: vgextend {{ extend_images_lv_vg }} {{ new_partition.stdout }}
+  when: new_partition.stdout is defined and new_partition.stdout != ""
+
+- name: Extend logical volume
+  ansible.builtin.command: >
+    lvextend -l +100%FREE /dev/{{ extend_images_lv_vg }}/{{ extend_images_lv_lv }}
+
+- name: Resize XFS filesystem
+  ansible.builtin.command: >
+    xfs_growfs /dev/{{ extend_images_lv_vg }}/{{ extend_images_lv_lv }}

@@ -1,0 +1,4 @@
+---
+extend_images_lv_disks: ["/dev/vda"]
+extend_images_lv_vg: vg00
+extend_images_lv_lv: images

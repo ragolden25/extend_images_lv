@@ -1,0 +1,6 @@
+---
+- name: Extend Logical Volume with Available Free Space
+  hosts: all
+  become: true
+  roles:
+    - extend_images_lv
